@@ -20,32 +20,25 @@ label_test = data[n-num_test:,-1]
 # ----------------------- #
 # --- Hyper-Parameter --- #
 # ----------------------- #
-k_values = [0,0,0,0,0]
-# m_values = [0,0,0,0,0]
+k = 16   #fixed neurons per layer for task 3
+m = 3    #fixed number of layers for task 3
+activations = ['identity', 'logistic', 'tanh', 'relu']
 
-er_train_k = []
-er_test_k = []
-for k in k_values: 
-    
-    # train a MLP classification model 
-    # ......        
-    # ......
-    # ......
-    
-    # evaluate training error and testing error 
-    # ......
-    # ......
-    # ......
-    # er_train = ...
-    # er_test = ...
-    er_train_k.append(er_train)
-    er_test_k.append(er_test)
-   
-plt.figure()
-plt.plot(k_values,er_train_k, label='Training Error')
-plt.plot(k_values,er_test_k, label='Testing Error')
-plt.xlabel('k value') # need to change it to "m" value for figure 2
-plt.ylabel('Classification Error')
-plt.legend()
+print(f"{'Activation Function':<22}{'Training Error':<18}{'Testing Error':<15}")
+for act in activations:
+    # train a MLP classification model
+    model = MLPClassifier(
+        hidden_layer_sizes=(k,) * m,
+        activation=act,
+        max_iter=2000,
+        random_state=42
+    )
+    model.fit(sample_train, label_train)
 
+    # evaluate training error and testing error
+    pred_train = model.predict(sample_train)
+    pred_test = model.predict(sample_test)
 
+    er_train = 1 - accuracy_score(label_train, pred_train)
+    er_test = 1 - accuracy_score(label_test, pred_test)
+    print(f"{act:<22}{er_train:<18.4f}{er_test:<15.4f}")
