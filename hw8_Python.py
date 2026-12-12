@@ -61,9 +61,16 @@ def rmse(w, b, x, y):
 # and applies ONE update:  new = old - rate * averaged gradient
 # output: the new shared model (w, b)
 def fedsgd_round(w, b):
-    # ......
-    # ......
-    # ......
+    w_avg = 0.0
+    b_avg = 0.0
+    for k in offices:
+        gw, gb = gradient(w, b, sample_train[k], label_train[k])
+        # gradients weighted average
+        w_avg += weight[k] * gw
+        b_avg += weight[k] * gb
+    #doing one round
+    w = w - rate * w_avg
+    b = b - rate * b_avg
     return w, b
 # --- end of task --- #
 
