@@ -84,10 +84,26 @@ def fedsgd_round(w, b):
 # do NOT apply another update after averaging
 # output: the new shared model (w, b)
 def fedavg_round(w, b, local_steps):
-    # ......
-    # ......
-    # ......
-    return w, b
+    # accumulators for the server's count-weighted average of client parameters
+    w_new = 0.0
+    b_new = 0.0
+
+    for k in offices:
+        # start office k from a local copy of the shared model so we don't overwrite (w, b)
+        wk, bk = w, b
+
+        # run local gradient descent updates using only office k's training examples
+        for _ in range(local_steps):
+            gw, gb = gradient(wk, bk, sample_train[k], label_train[k])
+            wk = wk - rate * gw
+            bk = bk - rate * gb
+
+        # add office k's updated parameters into the weighted average (weight[k] = n_k / N)
+        w_new += weight[k] * wk
+        b_new += weight[k] * bk
+
+    # the weighted average becomes the new shared model
+    return w_new, b_new
 # --- end of task --- #
 
 
