@@ -9,6 +9,8 @@ This project implements an educational Cora experiment:
 ## 1. Requirements
 
 Install Python 3.11, Git and VS Code. In VS Code install the Microsoft Python extension.
+Use Python 3.11 for this project; Python 3.14 and unpinned/latest PyTorch
+versions are not supported by the tested PyTorch Geometric dependency set.
 
 Open this project folder in VS Code. Open Terminal > New Terminal.
 
@@ -33,9 +35,15 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-If `torch` installation fails, use the official PyTorch installation selector:
+The requirements pin PyTorch and PyTorch Geometric to a compatible pair.
+If you already created a virtual environment with another Python version,
+create a new one with Python 3.11 and install the requirements there; changing
+the VS Code interpreter alone does not change an existing environment.
+
+If PyTorch installation fails for your platform, use the official PyTorch installation selector:
 https://pytorch.org/get-started/locally/
-Install the appropriate CPU or CUDA build, then run `pip install -r requirements.txt` again.
+Install the appropriate PyTorch 2.5.1 CPU or CUDA build, then run
+`pip install -r requirements.txt` again.
 
 ## 2. Select the interpreter
 

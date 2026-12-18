@@ -1,4 +1,5 @@
 import argparse
+import csv
 import random
 from pathlib import Path
 
@@ -19,6 +20,12 @@ def set_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
+def resolve_device(device_arg):
+    if device_arg == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(device_arg)
+
+
 def load_cora(data_dir):
     dataset = Planetoid(root=str(Path(data_dir) / "Cora"), name="Cora")
     data = dataset[0]
@@ -26,7 +33,7 @@ def load_cora(data_dir):
     y = data.y.long()
     edge_index = data.edge_index.cpu().numpy()
     rows, cols = edge_index[0], edge_index[1]
-    values = np.ones(len(rows), dtype=np.float32)
+    values = np.ones(len(rows), dtype=np.float64)
     adjacency = sp.coo_matrix(
         (values, (rows, cols)), shape=(data.num_nodes, data.num_nodes)
     ).tocsr()
@@ -74,9 +81,8 @@ class MLP(nn.Module):
         return self.lin3(x)
 
 
-def train_mlp(x, y, train_idx, val_idx, seed, hidden, dropout, lr,
-              weight_decay, max_epochs, patience):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+def train_mlp(x, y, train_idx, val_idx, hidden, dropout, lr,
+              weight_decay, max_epochs, patience, device):
     x, y = x.to(device), y.to(device)
     train_idx, val_idx = train_idx.to(device), val_idx.to(device)
 
@@ -136,14 +142,15 @@ def normalize_symmetric(adjacency):
 
 def correct_predictions(probabilities, y, train_idx, normalized_adj,
                         alpha, iterations):
-    n, num_classes = probabilities.shape
+    probs = np.asarray(probabilities, dtype=np.float64)
+    n, num_classes = probs.shape
     one_hot = np.zeros((n, num_classes), dtype=np.float64)
     labels = y.cpu().numpy()
     train_np = train_idx.cpu().numpy()
     one_hot[train_np, labels[train_np]] = 1.0
 
-    errors = np.zeros_like(probabilities, dtype=np.float64)
-    errors[train_np] = one_hot[train_np] - probabilities[train_np]
+    errors = np.zeros_like(probs, dtype=np.float64)
+    errors[train_np] = one_hot[train_np] - probs[train_np]
     propagated = errors.copy()
     for _ in range(iterations):
         propagated = (
@@ -155,12 +162,13 @@ def correct_predictions(probabilities, y, train_idx, normalized_adj,
     correction = np.zeros_like(propagated)
     valid = row_norm[:, 0] > 1e-12
     correction[valid] = scale * propagated[valid] / row_norm[valid]
-    return probabilities.astype(np.float64) + correction
+    correction[train_np] = 0.0
+    return probs + correction
 
 
 def smooth_predictions(scores, y, train_idx, normalized_adj,
                        alpha, iterations):
-    initial = scores.copy()
+    initial = np.asarray(scores, dtype=np.float64).copy()
     train_np = train_idx.cpu().numpy()
     labels = y.cpu().numpy()
     initial[train_np] = 0.0
@@ -180,21 +188,39 @@ def accuracy(scores, y, indices):
     return float((scores[idx_np].argmax(axis=1) == labels[idx_np]).mean())
 
 
-def save_row(row, csv_path, key_columns):
-    import pandas as pd
+def _keys_match(val1, val2):
+    try:
+        return abs(float(val1) - float(val2)) < 1e-12
+    except (TypeError, ValueError):
+        return str(val1) == str(val2)
 
+
+def save_row(row, csv_path, key_columns):
     path = Path(csv_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = pd.DataFrame([row])
+    fieldnames = list(row.keys())
+    existing_rows = []
+
     if path.exists():
-        old = pd.read_csv(path)
-        if all(column in old.columns for column in key_columns):
-            matches = np.ones(len(old), dtype=bool)
-            for column in key_columns:
-                matches &= old[column].eq(row[column]).to_numpy()
-            old = old.loc[~matches]
-            new = pd.concat([old, new], ignore_index=True)
-    new.to_csv(path, index=False)
+        with path.open("r", newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames:
+                for col in reader.fieldnames:
+                    if col not in fieldnames:
+                        fieldnames.append(col)
+            for existing in reader:
+                if all(
+                    _keys_match(existing.get(col), row[col])
+                    for col in key_columns
+                ):
+                    continue
+                existing_rows.append(existing)
+
+    existing_rows.append(row)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(existing_rows)
 
 
 def main():
@@ -202,6 +228,9 @@ def main():
     parser.add_argument("--seed", type=int, help="Run only this seed")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 123, 2026])
     parser.add_argument("--data-dir", default="data")
+    parser.add_argument(
+        "--device", choices=["cpu", "cuda", "auto"], default="cpu"
+    )
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--dropout", type=float, default=0.5)
     parser.add_argument("--lr", type=float, default=0.01)
@@ -212,21 +241,23 @@ def main():
     parser.add_argument("--alpha-s", type=float, default=0.5)
     parser.add_argument("--iterations", type=int, default=50)
     args = parser.parse_args()
+
     seeds = [args.seed] if args.seed is not None else args.seeds
+    device = resolve_device(args.device)
+    x, y, adjacency = load_cora(args.data_dir)
+    normalized_adj = normalize_symmetric(adjacency)
     results = []
 
     for seed in seeds:
-        print(f"\nRunning baseline with seed {seed}")
+        print(f"\nRunning baseline with seed {seed} on {device.type}")
         set_seed(seed)
-        x, y, adjacency = load_cora(args.data_dir)
         train_idx, val_idx, test_idx = make_splits(y, seed)
-        probabilities, best_epoch, mlp_val, device = train_mlp(
-            x, y, train_idx, val_idx, seed=seed, hidden=args.hidden,
+        probabilities, best_epoch, mlp_val, used_device = train_mlp(
+            x, y, train_idx, val_idx, hidden=args.hidden,
             dropout=args.dropout, lr=args.lr, weight_decay=args.weight_decay,
-            max_epochs=args.epochs, patience=args.patience
+            max_epochs=args.epochs, patience=args.patience, device=device
         )
 
-        normalized_adj = normalize_symmetric(adjacency)
         corrected = correct_predictions(
             probabilities, y, train_idx, normalized_adj,
             args.alpha_c, args.iterations
@@ -245,7 +276,7 @@ def main():
             "features": int(x.size(1)),
             "classes": int(y.max().item()) + 1,
             "best_epoch": best_epoch,
-            "device": device,
+            "device": used_device,
             "mlp_val_accuracy": mlp_val,
             "mlp_test_accuracy": accuracy(probabilities, y, test_idx),
             "correct_only_val_accuracy": accuracy(corrected, y, val_idx),
@@ -262,10 +293,21 @@ def main():
         results.append(row)
 
     print("\nBASELINE RESULTS (mean ± sample standard deviation)")
-    for metric in ("mlp_test_accuracy", "cs_val_accuracy", "cs_test_accuracy"):
+    metrics = (
+        "mlp_val_accuracy",
+        "mlp_test_accuracy",
+        "correct_only_val_accuracy",
+        "correct_only_test_accuracy",
+        "smooth_only_val_accuracy",
+        "smooth_only_test_accuracy",
+        "cs_val_accuracy",
+        "cs_test_accuracy",
+    )
+    for metric in metrics:
         values = [row[metric] for row in results]
+        mean = float(np.mean(values))
         std = float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
-        print(f"{metric}: {np.mean(values):.4f} ± {std:.4f}")
+        print(f"{metric:28s}: {mean * 100:6.2f}% ± {std * 100:5.2f}% ({mean:.4f} ± {std:.4f})")
     print("\nSaved: results/baseline_results.csv")
 
 
